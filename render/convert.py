@@ -65,9 +65,10 @@ def convert(in_path: str, out_path: str, donor_path: str = DEFAULT_DONOR,
     for sm in smetas:
         title = sheet_title(sm.sheet or f"смета {sm.number}", used)
         refs.append(render_smeta(wb, sm, d, title, cfg))
+    izysk_ref = None
     if cfg.izyskaniya:
-        render_izyskaniya_placeholder(wb, d, cfg, used, smetas[0].project_code)
-    render_svodnaya(wb, smetas, refs, d, cfg)
+        izysk_ref = render_izyskaniya_placeholder(wb, d, cfg, used, smetas[0])
+    render_svodnaya(wb, smetas, refs, d, cfg, izysk_ref)
     wb.save(out_path)
     return out_path
 

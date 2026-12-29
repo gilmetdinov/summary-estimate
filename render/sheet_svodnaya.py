@@ -10,7 +10,8 @@ from render.donor import Donor
 from render.style import apply_page_setup, clean_quotes, merge_block, put
 
 
-def render_svodnaya(wb, smetas: list[Smeta], refs: list[dict], d: Donor, cfg: Config):
+def render_svodnaya(wb, smetas: list[Smeta], refs: list[dict], d: Donor, cfg: Config,
+                    izysk_ref: dict | None = None):
     """Сводная смета по проекту со ссылками на листы отдельных смет.
 
     После строк по сметам (из выгрузки) опционально добавляет строки изысканий
@@ -18,7 +19,8 @@ def render_svodnaya(wb, smetas: list[Smeta], refs: list[dict], d: Donor, cfg: Co
     """
     ws = wb.create_sheet(title="св.смета", index=0)
     V = d.sv
-    _svod_cols = {"A": 5.29, "B": 20.57, "C": 52.0, "D": 17.0,
+    _svod_cols = {"A": 5.29, "B": 20.57, "C": 49.0, "D": 20.0,  # D: «Смета №16.01.01» в одну строку
+                 
                   "E": 13.43, "F": 13.5, "G": 13.5,
                   "H": 9.43, "I": 9.14, "L": 71.86, "M": 130.86, "N": 9.14}
     for col, w in _svod_cols.items():
@@ -79,9 +81,16 @@ def render_svodnaya(wb, smetas: list[Smeta], refs: list[dict], d: Donor, cfg: Co
         })
     for ph, tag in ((cfg.izyskaniya, "izysk"), (cfg.gosexpertiza, "gosexp")):
         if ph:
+            osn, value = ph.osn, ph.value
+            if tag == "izysk":
+                # «НЗ_ИГДИ» — прежнее значение формы по умолчанию, могло остаться в config.json
+                if osn.strip() in ("", "Смета №", "НЗ_ИГДИ"):
+                    osn = f"Смета №{proj}.03"
+                if value is None and izysk_ref:  # сумма не введена — берём с листа изысканий
+                    value = f"='{izysk_ref['title']}'!{izysk_ref['subtotal_addr']}"
             entries.append({
-                "name": ph.name, "osn": ph.osn,
-                "value": ph.value, "column": ph.column,
+                "name": ph.name, "osn": osn,
+                "value": value, "column": ph.column,
                 "_placeholder": tag,
             })
 
@@ -94,6 +103,7 @@ def render_svodnaya(wb, smetas: list[Smeta], refs: list[dict], d: Donor, cfg: Co
     h19_formula = f"=G{row_proj}-G{gosexp_row}" if gosexp_row else f"=G{row_proj}"
     put(ws, row_proj, 1, 1, V["A19"], height=47.25)
     put(ws, row_proj, 2, obj, V["B19"], c2=3)
+    put(ws, row_proj, 4, None, V["D20"])  # без явной записи в рамке таблицы «дыра»
     put(ws, row_proj, 5, f"=SUM(E{first}:E{last})", V["E19"])
     put(ws, row_proj, 6, f"=SUM(F{first}:F{last})", V["E19"])
     put(ws, row_proj, 7, f"=SUM(G{first}:G{last})", V["E19"])
@@ -107,12 +117,18 @@ def render_svodnaya(wb, smetas: list[Smeta], refs: list[dict], d: Donor, cfg: Co
         put(ws, R, 1, f"1.{i}", V["A20"], height=31.5)
         put(ws, R, 2, en["name"], V["B20"], c2=3)
         put(ws, R, 4, en["osn"], V["D20"])
-        if en["column"] == "izysk":
+        total = f"=SUM(E{R}:F{R})"
+        if en.get("_placeholder") == "gosexp":
+            # экспертиза — не изыскания и не проектные работы: сумма сразу в «всего»
+            put(ws, R, 5, None, V["E20"]); put(ws, R, 6, None, V["F20"])
+            if en["value"] is not None:
+                total = en["value"]
+        elif en["column"] == "izysk":
             put(ws, R, 5, en["value"], V["E20"]); put(ws, R, 6, None, V["F20"])
         else:
             put(ws, R, 5, None, V["E20"]); put(ws, R, 6, en["value"], V["F20"])
-        put(ws, R, 7, f"=SUM(E{R}:F{R})", V["G20"])
-        ws.cell(row=R, column=12).value = en["name"]  # L — дубликат B, скрытая
+        put(ws, R, 7, total, V["G20"])
+        ws.cell(row=R, column=12).value = clean_quotes(en["name"])  # L — дубликат B, скрытая
         # O/P: ед. стоимость и стоимость за единицу (всегда, даже без ввода).
         # Строка ед. стоимости проектных работ — первая строка именно проектных
         # работ (не изысканий/экспертизы), а не просто первый entry списка.
@@ -126,7 +142,7 @@ def render_svodnaya(wb, smetas: list[Smeta], refs: list[dict], d: Donor, cfg: Co
             ws.cell(row=R, column=16).value = f'=IFERROR(E{R}/O{R}*1000,"")'
         elif en.get("_placeholder") == "gosexp":
             ws.cell(row=R, column=15).value = cfg.unit_cost_gosexp
-            ws.cell(row=R, column=16).value = f'=IFERROR(F{R}/O{R}*1000,"")'
+            ws.cell(row=R, column=16).value = f'=IFERROR(G{R}/O{R}*1000,"")'
         R += 1
 
     put(ws, R, 1, "Всего без НДС", V["A26"], c2=4)

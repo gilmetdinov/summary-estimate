@@ -105,6 +105,7 @@ def test_totals_chain_matches_source(tmp_path):
         (None, None, "ПЗ 0,5%;", None, 40.0),
         (None, None, "ТКР 75,5%;", None, 60.0),
         ("2", "Позиция два", "МНЗ п.2", "расчёт 2", 50.0),
+        (None, "Итого по разделу 1 Проектная документация", None, None, 150.0),
     ] + _totals(150.0, 33.0, 183.0)
     src = tmp_path / "raw.xlsx"
     _sheet(rows, "смета 12.01.01").save(str(src))
@@ -142,8 +143,10 @@ def test_multi_section_labels(tmp_path):
     rows = _header("12.03", "Изыскания по объекту — пример очень длинного наименования стройки") + [
         ("Раздел 1. Полевые работы", None, None, None, None),
         ("1", "Бурение", "МНЗ п.1", "расчёт 1", 200.0),
+        (None, "Итого по разделу 1 Полевые работы", None, None, 200.0),
         ("Раздел 2. Камеральные работы", None, None, None, None),
         ("2", "Обработка", "МНЗ п.2", "расчёт 2", 60.0),
+        (None, "Итого по разделу 2 Камеральные работы", None, None, 60.0),
     ] + _totals(260.0, 57.2, 317.2)
     src = tmp_path / "raw.xlsx"
     _sheet(rows, "смета 12.03").save(str(src))

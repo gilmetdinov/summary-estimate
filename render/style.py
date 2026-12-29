@@ -10,6 +10,7 @@ import re
 from copy import copy
 
 from openpyxl.utils import range_boundaries
+from openpyxl.worksheet.pagebreak import Break
 from openpyxl.worksheet.properties import PageSetupProperties
 
 # суффикс номера сметы -> номер приложения в печатной форме
@@ -34,7 +35,7 @@ def put(ws, r, c1, value, donor_cell, c2=None, height=None):
     cc2 = c2 or c1
     for c in range(c1, cc2 + 1):
         cp(donor_cell, ws.cell(row=r, column=c))
-    ws.cell(row=r, column=c1).value = value
+    ws.cell(row=r, column=c1).value = plain_quotes(value)
     if c2 and c2 > c1:
         ws.merge_cells(start_row=r, start_column=c1, end_row=r, end_column=c2)
     if height is not None:
@@ -49,7 +50,7 @@ def merge_block(ws, cell_range, value, donor_cell):
     for r in range(min_r, max_r + 1):
         for c in range(min_c, max_c + 1):
             cp(donor_cell, ws.cell(row=r, column=c))
-    ws.cell(row=min_r, column=min_c).value = value
+    ws.cell(row=min_r, column=min_c).value = plain_quotes(value)
     ws.merge_cells(cell_range)
 
 
@@ -69,7 +70,8 @@ def table_header(suffix: str) -> list[str]:
 
 
 def appendix(suffix: str) -> str:
-    return SUFFIX_APP.get(suffix, suffix.replace("0", "").replace(".", "."))
+    """Номер приложения: '01.02' -> '1.2', '10' -> '10' (без ведущих нулей в частях)."""
+    return SUFFIX_APP.get(suffix) or ".".join(p.lstrip("0") or "0" for p in suffix.split("."))
 
 
 def clean_quotes(s: str) -> str:
@@ -77,6 +79,13 @@ def clean_quotes(s: str) -> str:
     if not s:
         return s
     return s.replace("\u00ab", '"').replace("\u00bb", '"')
+
+
+def plain_quotes(value):
+    """Прямые кавычки во всех текстах бланка (просьба сметчицы); формулы и числа не трогаем."""
+    if isinstance(value, str) and not value.startswith("="):
+        return clean_quotes(value)
+    return value
 
 
 def safe_filename(name: str) -> str:
@@ -135,3 +144,41 @@ def apply_page_setup(ws, donor_ws, fit_width=False):
         ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
     elif src.scale:
         dst.scale = src.scale
+
+
+HEADER_ROW = 20  # строка «№ пп» в печатном бланке
+
+
+def _shift_rows(rows: str, offset: int) -> str:
+    """'$19:$19' + 2 -> '$21:$21'."""
+    return re.sub(r"\d+", lambda m: str(int(m.group()) + offset), rows)
+
+
+def inherit_print_setup(ws, src, donor_ws):
+    """Настройки печати берутся из выгрузки как есть (просьба сметчицы: «не трогать»).
+
+    Меняются только номера строк: шапка бланка длиннее, чем в выгрузке, поэтому сквозные
+    строки и ручные разрывы сдвигаются. Без данных выгрузки — настройки донора.
+    """
+    fit = src is not None and src.properties is not None and src.properties.fitToPage
+    if src is None or not (src.page_setup.paperSize or src.page_setup.scale or fit):
+        apply_page_setup(ws, donor_ws, fit_width=True)  # в выгрузке печать не настроена
+        return
+    for attr in ("orientation", "paperSize", "scale", "fitToWidth", "fitToHeight",
+                 "pageOrder", "blackAndWhite", "draft", "firstPageNumber", "useFirstPageNumber"):
+        setattr(ws.page_setup, attr, getattr(src.page_setup, attr))
+    ws.page_margins = copy(src.margins)
+    ws.print_options = copy(src.options)
+    ws.HeaderFooter = copy(src.header_footer)
+    if src.properties is not None:
+        ws.sheet_properties.pageSetUpPr = copy(src.properties)
+    offset = HEADER_ROW - src.header_row
+    if src.title_rows:
+        ws.print_title_rows = _shift_rows(src.title_rows, offset)
+    else:  # номера столбцов нужны на каждой странице всегда
+        ws.print_title_rows = donor_ws.print_title_rows
+    if src.title_cols:
+        ws.print_title_cols = src.title_cols
+    for row in src.breaks:
+        if row + offset > 0:
+            ws.row_breaks.append(Break(id=row + offset))

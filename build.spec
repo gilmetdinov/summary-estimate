@@ -1,4 +1,4 @@
-# PyInstaller spec — автономный .exe веб-конвертера смет ПИР.
+# PyInstaller spec — автономный .exe конвертера смет ПИР.
 #
 # ВАЖНО: PyInstaller НЕ умеет кросс-компиляцию. Windows .exe собирается ТОЛЬКО на
 # Windows, macOS-бинарь — только на macOS. Для exe под сметчицу запускать на Windows.
@@ -44,7 +44,7 @@ try:
 except Exception:  # noqa: BLE001 — версия в exe опциональна, не валим сборку
     _VERSION = None
 
-# Иконку окна/панели задач tkinter грузит в рантайме сам — поэтому кладём её ВНУТРЬ exe.
+# Иконку окна/панели задач программа грузит в рантайме сама — поэтому кладём её ВНУТРЬ exe.
 _datas = [("template.xlsx", "."), ("config.json", ".")]
 for _f in ("app.ico", "app_icon.png"):
     _p = os.path.join(SPECPATH, _f)
@@ -59,27 +59,44 @@ a = Analysis(
     hiddenimports=[],
     hookspath=[],
     runtime_hooks=[],
-    excludes=['pandas', 'numpy', 'PIL', 'matplotlib'],  # tkinter НУЖЕН — не исключать
+    # из Qt нужны только Core/Gui/Widgets — остальное раздувает exe
+    excludes=['pandas', 'numpy', 'PIL', 'matplotlib', 'tkinter', 'pytest',
+              'PySide6.QtQml', 'PySide6.QtQuick', 'PySide6.QtNetwork', 'PySide6.QtOpenGL',
+              'PySide6.QtSql', 'PySide6.QtTest', 'PySide6.QtXml', 'PySide6.QtDBus'],
     noarchive=False,
 )
+# программный OpenGL (20 МБ) и переводы Qt, кроме русского, окну не нужны
+a.binaries = [b for b in a.binaries if 'opengl32sw' not in b[0].lower()]
+a.datas = [d for d in a.datas if 'translations' not in d[0] or d[0].endswith('qtbase_ru.qm')]
 pyz = PYZ(a.pure)
 
+_MAC = sys.platform == 'darwin'   # на маке — обычная программа .app, на Windows — один exe
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
-    [],
+    *([] if _MAC else [a.binaries, a.datas]),
+    exclude_binaries=_MAC,
     name='summary-estimate',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
-    console=False,           # десктопное окно без отдельной консоли; ошибки -> messagebox + log
+    upx=False,               # UPX портит библиотеки Qt и злит антивирусы
+    console=False,           # десктопное окно без отдельной консоли; ошибки -> окно + error.log
     disable_windowed_traceback=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=_ICON,
+    icon=None if _MAC else _ICON,
     version=_VERSION,
 )
+
+if _MAC:
+    app = BUNDLE(
+        COLLECT(exe, a.binaries, a.datas, name='summary-estimate'),
+        name='Конвертер смет.app',
+        icon=os.path.join(SPECPATH, 'app.icns'),
+        bundle_identifier='neuroestimate.smeta.converter',
+        version=_ver_str,
+        info_plist={'CFBundleShortVersionString': _ver_str, 'NSHighResolutionCapable': True,
+                    'CFBundleDevelopmentRegion': 'ru'},
+    )

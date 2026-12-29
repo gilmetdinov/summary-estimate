@@ -1,329 +1,542 @@
 """
-Десктопное окно конвертера смет ПИР (tkinter).
+Окно конвертера смет ПИР (Qt / PySide6).
 
-Сметчица: двойной клик по exe (или `python3 app.py`) -> окно -> выбрать выгрузку(и)
-ГС, поправить реквизиты/ФИО, при необходимости включить строки изысканий/госэкспертизы
--> «Конвертировать» -> указать, куда сохранить -> готовый комплект (.xlsx, а для
-нескольких выгрузок — отдельный файл на каждую в выбранной папке).
+Сметчица: перетащить выгрузки Гранд Сметы в окно -> увидеть, какие сметы и суммы найдены
+-> «Собрать комплект» -> открыть готовый файл. Реквизиты вводятся один раз и запоминаются.
 
-tkinter входит в стандартную поставку Python с python.org (Windows/macOS), отдельно
-ставить не нужно. Вся «тяжёлая» логика — в config.py / smeta_render.py; здесь только UI,
-поэтому конфиг (config_from_strings) и конвертация покрыты тестами без запуска окна.
+Здесь только интерфейс; разбор, настройки и конвертация — в app_core.py, config.py, render/.
 """
 from __future__ import annotations
 import os
-import subprocess
 import sys
 import threading
 
-# В собранном «оконном» exe (--noconsole) sys.stdout/stderr = None, и любой print()
-# или предупреждение упадёт с AttributeError. Подменяем заглушкой ещё до импортов.
+# В «оконном» exe sys.stdout/stderr = None, и любой print() падает. Подменяем до импортов.
 for _name in ("stdout", "stderr"):
     if getattr(sys, _name, None) is None:
         setattr(sys, _name, open(os.devnull, "w"))
 
-try:
-    import tkinter as tk
-    from tkinter import ttk, filedialog, messagebox
-except ImportError:  # pragma: no cover
-    raise SystemExit(
-        "Не найден tkinter. Используйте Python с python.org "
-        "(в его стандартной поставке tkinter есть).")
+from PySide6.QtCore import QLibraryInfo, Qt, QTranslator, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPalette
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QMainWindow, QMessageBox, QPushButton, QScrollArea, QStackedWidget,
+    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+)
 
-from config import load_config, config_from_strings, Config
-from smeta_render import convert, convert_batch, suggest_name
+import app_core as core
+from config import Config, config_from_strings
 from version import __version__
 
-APP_TITLE = f"Конвертер смет ПИР — {__version__}"
+APP_TITLE = "Конвертер смет ПИР"
+RES = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+DONOR_PATH = os.path.join(RES, "template.xlsx")
+
+IZYSK_NAME = "Инженерно-геодезические изыскания"
+GOSEXP_NAME = ("Государственная экспертиза проектной документации в части проверки "
+               "достоверности определения сметной стоимости")
+
+STYLE = """
+QWidget { color: #1b2330; }
+QMainWindow, #root { background: #f3f5f9; }
+#panel, #drop, #result { background: #ffffff; border: 1px solid #dbe1ea; border-radius: 10px; }
+#drop { border: 2px dashed #a9b8d0; }
+#drop[over="true"] { border-color: #2459d6; background: #eef3ff; }
+#h1 { font-size: 17pt; font-weight: 600; }
+#h2 { font-size: 12pt; font-weight: 600; }
+#hint { color: #5a6679; }
+#warn { background: #fff6e0; border: 1px solid #f0d48a; border-radius: 8px; padding: 8px 10px; color: #6b4a00; }
+#result[bad="true"] { background: #fff1f0; border-color: #eeb4ae; }
+#result[bad="false"] { background: #effaf3; border-color: #a9dcbb; }
+QLineEdit { background: #ffffff; border: 1px solid #c5cedb; border-radius: 6px; padding: 6px 8px;
+            selection-background-color: #2459d6; }
+QLineEdit:focus { border: 1px solid #2459d6; }
+QPushButton { background: #ffffff; border: 1px solid #c5cedb; border-radius: 6px; padding: 7px 14px; }
+QPushButton:hover { background: #f0f4fb; }
+QPushButton:focus { border-color: #2459d6; }
+QPushButton:disabled { color: #98a2b3; background: #f3f5f9; }
+QPushButton#primary { background: #2459d6; border-color: #2459d6; color: #ffffff; font-weight: 600;
+                      padding: 11px 26px; font-size: 11pt; }
+QPushButton#primary:hover { background: #1c49b4; }
+QPushButton#primary:focus { border: 2px solid #0f2f7d; padding: 10px 25px; }
+QPushButton#primary:disabled { background: #b9c6e2; border-color: #b9c6e2; }
+QTreeWidget { background: #ffffff; border: none; }
+QTreeWidget::item { padding: 5px 2px; }
+QTreeWidget::item:selected { background: #e6edfd; color: #1b2330; }
+QHeaderView::section { background: #ffffff; border: none; border-bottom: 1px solid #dbe1ea;
+                       padding: 6px 4px; color: #5a6679; }
+QScrollArea { border: none; background: transparent; }
+#side { background: transparent; }
+"""
 
 
-def resource_path(name: str) -> str:
-    """Путь к ресурсу: в собранном exe — из _MEIPASS, иначе рядом со скриптом."""
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base, name)
+def label(text: str, name: str = "", wrap: bool = False) -> QLabel:
+    w = QLabel(text)
+    w.setObjectName(name)
+    w.setWordWrap(wrap)
+    return w
 
 
-def default_config() -> Config:
-    """Дефолты формы: config.json рядом с exe, иначе вложенный, иначе встроенные."""
-    for p in ("config.json", resource_path("config.json")):
-        if os.path.exists(p):
-            return load_config(p)
-    return Config()
+def restyle(w: QWidget, prop: str, value) -> None:
+    w.setProperty(prop, value)
+    w.style().unpolish(w)
+    w.style().polish(w)
 
 
-DONOR_PATH = resource_path("template.xlsx")
+class DropArea(QFrame):
+    """Пустое состояние: сюда перетаскивают выгрузки, пока файлов нет."""
+
+    def __init__(self, on_pick):
+        super().__init__(objectName="drop")
+        lay = QVBoxLayout(self)
+        lay.addStretch()
+        lay.addWidget(label("Перетащите сюда выгрузки из Гранд Сметы", "h2"), alignment=Qt.AlignCenter)
+        lay.addWidget(label("Файлы .xlsx, можно несколько сразу", "hint"), alignment=Qt.AlignCenter)
+        lay.addSpacing(10)
+        btn = QPushButton("Выбрать файлы…")
+        btn.clicked.connect(on_pick)
+        lay.addWidget(btn, alignment=Qt.AlignCenter)
+        lay.addStretch()
 
 
-def open_folder(path: str) -> None:
-    try:
-        if sys.platform.startswith("win"):
-            os.startfile(path)  # type: ignore[attr-defined]
-        elif sys.platform == "darwin":
-            subprocess.run(["open", path], check=False)
-        else:
-            subprocess.run(["xdg-open", path], check=False)
-    except Exception:
-        pass
+class MainWindow(QMainWindow):
+    finished = Signal(object)
 
-
-class App:
-    # поля: (ключ, подпись). Группируются по рамкам.
-    ORG_FIELDS = [
-        ("org_short", "Наименование организации"),
-        ("org_dir_title1", "Должность, строка 1"),
-        ("org_dir_title2", "Должность, строка 2"),
-        ("org_dir_name", "ФИО руководителя"),
-        ("gip_name", "ФИО ГИП"),
+    SIGNERS = [
+        ("Проектная организация", [
+            ("org_short", "Организация"), ("org_dir_title1", "Должность"),
+            ("org_dir_title2", "Должность, строка 2"), ("org_dir_name", "ФИО руководителя"),
+            ("gip_name", "ФИО ГИПа")]),
+        ("Заказчик", [
+            ("cust_dir_title", "Должность"), ("cust_dir_title2", "Филиал"),
+            ("cust_dir_name", "ФИО руководителя")]),
     ]
-    CUST_FIELDS = [
-        ("cust_dir_title", "Должность, строка 1"),
-        ("cust_dir_title2", "Должность, строка 2 / филиал"),
-        ("cust_dir_name", "ФИО руководителя"),
-    ]
 
-    def __init__(self, root: "tk.Tk"):
-        self.root = root
-        self.cfg = default_config()
-        self.input_paths: list[str] = []
-        self.entries: dict[str, "tk.StringVar"] = {}
-        self.izysk_on = tk.BooleanVar(value=False)
-        self.gosexp_on = tk.BooleanVar(value=False)
-        self.status = tk.StringVar(value="")
-        self.files_label = tk.StringVar(value="Файлы не выбраны")
-
-        root.title(APP_TITLE)
-        set_window_icon(root)
-        root.minsize(560, 560)
+    def __init__(self, cfg: Config, settings_path: str | None = None):
+        super().__init__()
+        self.cfg, self.settings_path = cfg, settings_path
+        self.files: list[core.FilePreview] = []
+        self.edits: dict[str, QLineEdit] = {}
+        self.result_paths: list[str] = []
+        self.busy = False
+        self.setWindowTitle(f"{APP_TITLE} {__version__}")
+        for ico in ("app.ico", "app_icon.png"):
+            if os.path.exists(os.path.join(RES, ico)):
+                self.setWindowIcon(QIcon(os.path.join(RES, ico)))
+                break
+        self.setAcceptDrops(True)
+        self.finished.connect(self._on_finished)
         self._build()
-        # подгоняем окно ровно под содержимое (корректно при любом DPI-масштабе)
-        root.update_idletasks()
-        root.geometry(f"{root.winfo_reqwidth()}x{root.winfo_reqheight()}")
+        self.refresh()
 
-    # ---------- построение интерфейса ----------
+    # ---------- построение ----------
     def _build(self):
-        pad = {"padx": 10, "pady": 4}
-        ttk.Label(self.root, text=APP_TITLE, font=("", 14, "bold")).pack(anchor="w", padx=12, pady=(10, 0))
-        ttk.Label(self.root, wraplength=700, foreground="#555",
-                  text="Выгрузка из Гранд Сметы / Адепта (.xlsx) → фирменный комплект "
-                       "(листы смет + сводная). Можно несколько выгрузок сразу.").pack(anchor="w", padx=12)
+        root = QWidget(objectName="root")
+        self.setCentralWidget(root)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(20, 16, 20, 16)
+        outer.setSpacing(12)
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        outer.addLayout(body, 1)
+        body.addWidget(self._build_files(), 1)
+        body.addWidget(self._build_side())
+        outer.addWidget(self._build_result())
+        bar = QHBoxLayout()
+        self.summary = label("", "hint", wrap=True)
+        bar.addWidget(self.summary, 1)
+        self.go = QPushButton("Собрать комплект", objectName="primary")
+        self.go.setDefault(True)
+        self.go.clicked.connect(self.on_convert)
+        bar.addWidget(self.go)
+        outer.addLayout(bar)
 
-        # 1. файлы
-        f1 = ttk.LabelFrame(self.root, text="1. Выгрузка(и) ГС")
-        f1.pack(fill="x", **pad)
-        ttk.Button(f1, text="Выбрать файлы…", command=self._pick_files).pack(side="left", padx=8, pady=8)
-        ttk.Label(f1, textvariable=self.files_label, foreground="#2563eb",
-                  wraplength=420).pack(side="left", padx=4)
+    def _build_files(self) -> QWidget:
+        self.stack = QStackedWidget()
+        self.drop = DropArea(self.pick_files)
+        self.stack.addWidget(self.drop)
 
-        # 2. проектная организация
-        f2 = ttk.LabelFrame(self.root, text="2. Проектная организация (подписант)")
-        f2.pack(fill="x", **pad)
-        self._fields(f2, self.ORG_FIELDS)
+        panel = QFrame(objectName="panel")
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(16, 14, 16, 14)
+        top = QHBoxLayout()
+        top.addWidget(label("Что найдено в файлах", "h2"), 1)
+        add = QPushButton("Добавить…")
+        add.clicked.connect(self.pick_files)
+        self.remove_btn = QPushButton("Убрать")
+        self.remove_btn.clicked.connect(self.remove_selected)
+        clear = QPushButton("Очистить")
+        clear.clicked.connect(self.clear_files)
+        for b in (add, self.remove_btn, clear):
+            top.addWidget(b)
+        lay.addLayout(top)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Смета", "Вид работ", "Без НДС, тыс. руб."])
+        self.tree.setIndentation(16)
+        self.tree.setFocusPolicy(Qt.StrongFocus)
+        self.tree.setTextElideMode(Qt.ElideRight)
+        self.tree.itemSelectionChanged.connect(
+            lambda: self.remove_btn.setEnabled(bool(self.tree.selectedItems())))
+        h = self.tree.header()
+        h.setStretchLastSection(False)
+        h.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(1, QHeaderView.Stretch)
+        h.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.tree.headerItem().setTextAlignment(2, Qt.AlignRight | Qt.AlignVCenter)
+        lay.addWidget(self.tree, 1)
+        self.warn = label("", "warn", wrap=True)
+        lay.addWidget(self.warn)
+        self.stack.addWidget(panel)
+        return self.stack
 
-        # 3. заказчик
-        f3 = ttk.LabelFrame(self.root, text="3. Заказчик (подписант)")
-        f3.pack(fill="x", **pad)
-        self._fields(f3, self.CUST_FIELDS)
+    def _build_side(self) -> QWidget:
+        side = QWidget(objectName="side")
+        lay = QVBoxLayout(side)
+        lay.setContentsMargins(0, 0, 6, 0)
+        lay.setSpacing(12)
 
-        # 4. параметры + ручные строки
-        f4 = ttk.LabelFrame(self.root, text="4. Параметры и ручные строки сводной")
-        f4.pack(fill="x", **pad)
-        row = ttk.Frame(f4); row.pack(fill="x", padx=8, pady=4)
-        ttk.Label(row, text="Ставка НДС, %").pack(side="left")
-        v = tk.StringVar(value=self.cfg.vat_pct); self.entries["vat_pct"] = v
-        ttk.Entry(row, textvariable=v, width=8).pack(side="left", padx=8)
+        panel, grid = self._panel("Сводная смета")
+        self._field(grid, "vat_pct", "НДС, %", self.cfg.vat_pct)
+        self._field(grid, "unit_cost_proj", "Объём проектных работ", "",
+                    "Необязательно. Нужен для цены за единицу справа от сводной")
+        self.izysk, self.izysk_box = self._extra(
+            grid, "Добавить изыскания", "izysk", IZYSK_NAME, "Смета №",
+            "Пусто: с листа изысканий")
+        self.gosexp, self.gosexp_box = self._extra(
+            grid, "Добавить госэкспертизу", "gosexp", GOSEXP_NAME, "", "Можно вписать позже")
+        lay.addWidget(panel)
 
-        self._placeholder(f4, self.izysk_on, "izysk",
-                          "Добавить строку изысканий (колонка «инж. изысканий»)",
-                          name_default="Инженерно-геодезические изыскания",
-                          osn_default="НЗ_ИГДИ")
-        self._placeholder(f4, self.gosexp_on, "gosexp",
-                          "Добавить строку госэкспертизы (колонка «проектных работ»)",
-                          name_default="Государственная экспертиза проектной документации "
-                                       "в части проверки достоверности определения сметной стоимости",
-                          osn_default="")
+        # подписи меняются редко: показываем кратко, поля — по кнопке
+        panel, grid = self._panel("Подписи")
+        self.signers_btn = QPushButton("Изменить")
+        self.signers_btn.setCheckable(True)
+        grid.addWidget(self.signers_btn, 0, 1, alignment=Qt.AlignRight)
+        self.signers_text = label("", "hint", wrap=True)
+        grid.addWidget(self.signers_text, 1, 0, 1, 2)
+        self.signers_box = QWidget()
+        inner = QGridLayout(self.signers_box)
+        inner.setContentsMargins(0, 0, 0, 0)
+        inner.setColumnStretch(1, 1)
+        for title, fields in self.SIGNERS:
+            inner.addWidget(label(title), inner.rowCount(), 0, 1, 2)
+            for key, caption in fields:
+                self._field(inner, key, caption, getattr(self.cfg, key))
+        grid.addWidget(self.signers_box, 2, 0, 1, 2)
+        self.signers_btn.toggled.connect(self._toggle_signers)
+        self._toggle_signers(False)
+        lay.addWidget(panel)
+        lay.addStretch()
 
-        # поля ед. стоимости (колонка O сводной, для расчёта стоимости за единицу в колонке P)
-        unit_frame = ttk.Frame(f4); unit_frame.pack(fill="x", padx=8, pady=4)
-        ttk.Label(unit_frame, text="Ед. стоимость:", font=("", 9, "bold")).pack(anchor="w")
-        for key, caption, default in [
-            ("unit_cost_proj", "проектных работ", ""),
-            ("unit_cost_izysk", "изысканий", ""),
-            ("unit_cost_gosexp", "госэкспертизы", ""),
-        ]:
-            row = ttk.Frame(unit_frame); row.pack(fill="x", pady=2)
-            ttk.Label(row, text=caption, width=26, anchor="w").pack(side="left")
-            var = tk.StringVar(value=default); self.entries[key] = var
-            ttk.Entry(row, textvariable=var, width=12).pack(side="left")
-            ttk.Label(row, text="тыс.₽ / ед.", foreground="#888").pack(side="left", padx=4)
+        scroll = QScrollArea()
+        scroll.setWidget(side)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.setFixedWidth(400)
+        return scroll
 
-        # кнопка + статус
-        bar = ttk.Frame(self.root); bar.pack(fill="x", padx=12, pady=10)
-        self.btn = ttk.Button(bar, text="Конвертировать", command=self.on_convert)
-        self.btn.pack(side="left")
-        ttk.Label(bar, textvariable=self.status, foreground="#555").pack(side="left", padx=10)
+    def _toggle_signers(self, on: bool):
+        self.signers_box.setVisible(on)
+        self.signers_text.setVisible(not on)
+        self.signers_btn.setText("Свернуть" if on else "Изменить")
+        t = {k: e.text().strip() for k, e in self.edits.items()}
+        self.signers_text.setText(
+            f"{t['org_short']}\n{t['org_dir_name']}, ГИП {t['gip_name']}\n\n"
+            f"{t['cust_dir_title']} {t['cust_dir_title2']}\n{t['cust_dir_name']}")
 
-    def _fields(self, parent, fields):
-        for key, caption in fields:
-            row = ttk.Frame(parent); row.pack(fill="x", padx=8, pady=2)
-            ttk.Label(row, text=caption, width=26, anchor="w").pack(side="left")
-            var = tk.StringVar(value=getattr(self.cfg, key))
-            self.entries[key] = var
-            ttk.Entry(row, textvariable=var).pack(side="left", fill="x", expand=True)
+    @staticmethod
+    def _panel(title: str) -> tuple[QFrame, QGridLayout]:
+        panel = QFrame(objectName="panel")
+        grid = QGridLayout(panel)
+        grid.setContentsMargins(16, 14, 16, 14)
+        grid.setVerticalSpacing(8)
+        grid.setHorizontalSpacing(10)
+        grid.setColumnStretch(1, 1)
+        grid.addWidget(label(title, "h2"), 0, 0, 1, 2)
+        return panel, grid
 
-    def _placeholder(self, parent, flag_var, prefix, caption, name_default, osn_default):
-        ph = getattr(self.cfg, "izyskaniya" if prefix == "izysk" else "gosexpertiza")
-        name0 = ph.name if ph else name_default
-        osn0 = ph.osn if ph else osn_default
-        val0 = "" if not ph or ph.value is None else f"{ph.value:g}"
-        if ph and ph.value is not None:
-            flag_var.set(True)
-        ttk.Checkbutton(parent, text=caption, variable=flag_var).pack(anchor="w", padx=8, pady=(8, 0))
-        row = ttk.Frame(parent); row.pack(fill="x", padx=24, pady=2)
-        for key, cap, default, width in [
-            (f"{prefix}_name", "Наименование", name0, None),
-            (f"{prefix}_osn", "Обоснование", osn0, 16),
-            (f"{prefix}_value", "Стоимость, тыс.₽", val0, 12),
-        ]:
-            ttk.Label(row, text=cap).pack(side="left", padx=(0, 4))
-            var = tk.StringVar(value=default); self.entries[key] = var
-            e = ttk.Entry(row, textvariable=var, width=width) if width else ttk.Entry(row, textvariable=var)
-            e.pack(side="left", fill="x", expand=(width is None), padx=(0, 8))
+    def _field(self, grid: QGridLayout, key: str, caption: str, value: str, tip: str = ""):
+        r = grid.rowCount()
+        cap = label(caption, "hint", wrap=True)
+        cap.setFixedWidth(120)
+        edit = QLineEdit(value)
+        edit.setCursorPosition(0)
+        edit.setAccessibleName(caption)
+        edit.setToolTip(tip)
+        cap.setBuddy(edit)
+        grid.addWidget(cap, r, 0)
+        grid.addWidget(edit, r, 1)
+        self.edits[key] = edit
 
-    # ---------- действия ----------
-    def _pick_files(self):
-        paths = filedialog.askopenfilenames(
-            title="Выберите выгрузку(и) ГС", filetypes=[("Excel", "*.xlsx"), ("Все файлы", "*.*")])
+    def _extra(self, grid, caption, prefix, name, osn, value_hint):
+        """Галочка и поля ручной строки: поля видны, только когда строка нужна."""
+        check = QCheckBox(caption)
+        grid.addWidget(check, grid.rowCount(), 0, 1, 2)
+        box = QWidget()
+        inner = QGridLayout(box)
+        inner.setContentsMargins(0, 0, 0, 6)
+        inner.setColumnStretch(1, 1)
+        self._field(inner, f"{prefix}_value", "Сумма, тыс. руб.", "")
+        self.edits[f"{prefix}_value"].setPlaceholderText(value_hint)
+        self._field(inner, f"{prefix}_osn", "Обоснование", osn)
+        self._field(inner, f"{prefix}_name", "Название строки", name)
+        self._field(inner, f"unit_cost_{prefix}", "Объём", "", "Необязательно, для цены за единицу")
+        grid.addWidget(box, grid.rowCount(), 0, 1, 2)
+        box.setVisible(False)
+        check.toggled.connect(box.setVisible)
+        check.toggled.connect(lambda _on: self.refresh())
+        return check, box
+
+    def _build_result(self) -> QWidget:
+        self.result = QFrame(objectName="result")
+        lay = QHBoxLayout(self.result)
+        lay.setContentsMargins(16, 12, 16, 12)
+        self.result_text = label("", wrap=True)
+        self.result_text.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(self.result_text, 1)
+        self.open_file = QPushButton("Открыть файл")
+        self.open_file.clicked.connect(lambda: self._open(self.result_paths[0]))
+        self.open_dir = QPushButton("Открыть папку")
+        self.open_dir.clicked.connect(lambda: self._open(os.path.dirname(self.result_paths[0])))
+        lay.addWidget(self.open_file)
+        lay.addWidget(self.open_dir)
+        self.result.hide()
+        return self.result
+
+    # ---------- файлы ----------
+    def dragEnterEvent(self, e):  # noqa: N802 — имя задаёт Qt
+        if not self.busy and any(u.isLocalFile() for u in e.mimeData().urls()):
+            restyle(self.drop, "over", "true")
+            e.acceptProposedAction()
+
+    def dragLeaveEvent(self, e):  # noqa: N802
+        restyle(self.drop, "over", "false")
+
+    def dropEvent(self, e):  # noqa: N802
+        restyle(self.drop, "over", "false")
+        self.add_files([u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()])
+        e.acceptProposedAction()
+
+    def pick_files(self):
+        start = os.path.dirname(self.files[-1].path) if self.files else ""
+        paths, _ = QFileDialog.getOpenFileNames(self, "Выгрузки из Гранд Сметы", start, "Excel (*.xlsx *.xlsm)")
+        self.add_files(paths)
+
+    def add_files(self, paths: list[str]):
+        known = {os.path.normcase(os.path.abspath(f.path)) for f in self.files}
+        for p in paths:
+            key = os.path.normcase(os.path.abspath(p))
+            if key not in known and os.path.isfile(p):
+                known.add(key)
+                self.files.append(core.inspect_file(p))
         if paths:
-            self.input_paths = list(paths)
-            names = ", ".join(os.path.basename(p) for p in self.input_paths)
-            self.files_label.set(f"Выбрано {len(self.input_paths)}: {names}")
+            self.result.hide()
+        self.refresh()
 
-    def _collect(self) -> dict:
-        values = {k: v.get() for k, v in self.entries.items()}
-        values["izysk_on"] = self.izysk_on.get()
-        values["gosexp_on"] = self.gosexp_on.get()
-        return values
+    def remove_selected(self):
+        drop = set()
+        for it in self.tree.selectedItems():
+            while it.parent():
+                it = it.parent()
+            drop.add(self.tree.indexOfTopLevelItem(it))
+        self.files = [f for i, f in enumerate(self.files) if i not in drop]
+        self.refresh()
+
+    def clear_files(self):
+        self.files = []
+        self.result.hide()
+        self.refresh()
+
+    def ready(self) -> list[core.FilePreview]:
+        return [f for f in self.files if not f.error]
+
+    def refresh(self):
+        """Перерисовать список, предупреждения и нижнюю строку по текущим файлам."""
+        self.stack.setCurrentIndex(1 if self.files else 0)
+        self.tree.clear()
+        notes: list[str] = []
+        for f in self.files:
+            top = QTreeWidgetItem([f.name, "" if not f.error else "Не удалось прочитать",
+                                   "" if f.error else core.money(f.total)])
+            font = QFont(self.font())
+            font.setBold(True)
+            for c in range(3):
+                top.setFont(c, font)
+            top.setTextAlignment(2, Qt.AlignRight | Qt.AlignVCenter)
+            top.setToolTip(0, f.path)
+            self.tree.addTopLevelItem(top)
+            top.setFirstColumnSpanned(False)
+            if f.error:
+                top.setForeground(1, QColor("#b3261e"))
+                notes.append(f"{f.name}: {f.error}")
+            for sm in f.smetas:
+                kid = QTreeWidgetItem([f"№{sm.number}", core.short_kind(sm.kind),
+                                       core.money(sm.subtotal_no_vat)])
+                kid.setTextAlignment(2, Qt.AlignRight | Qt.AlignVCenter)
+                kid.setToolTip(1, sm.object_full)
+                kid.setToolTip(0, sm.sheet)
+                top.addChild(kid)
+            top.setExpanded(True)
+            notes += f.warnings
+            if self.izysk.isChecked() and f.has_izyskaniya:
+                notes.append(f"{f.name}: смета изысканий уже есть в файле, а галочка добавит вторую строку")
+        self.warn.setText("\n".join(notes))
+        self.warn.setVisible(bool(notes))
+        self.remove_btn.setEnabled(False)
+
+        ok = self.ready()
+        n = sum(len(f.smetas) for f in ok)
+        if not self.files:
+            self.summary.setText("Подписи и НДС программа запомнит до следующего раза.")
+        elif not ok:
+            self.summary.setText("Нет файлов, которые можно собрать.")
+        elif len(ok) == 1:
+            self.summary.setText(f"Смет: {n}. Получится один файл: листы смет и сводная.")
+        else:
+            self.summary.setText(f"Файлов: {len(ok)}, смет: {n}. На каждый файл получится свой комплект.")
+        self.go.setEnabled(bool(ok) and not self.busy)
+
+    # ---------- сборка ----------
+    def collect(self) -> Config:
+        values = {k: e.text() for k, e in self.edits.items()}
+        values["izysk_on"] = self.izysk.isChecked()
+        values["gosexp_on"] = self.gosexp.isChecked()
+        return config_from_strings(values, self.cfg)
+
+    def bad_number(self) -> str | None:
+        """Название первого числового поля, в которое вписано не число."""
+        from config import _num
+        keys = {"vat_pct": "НДС", "unit_cost_proj": "Объём проектных работ"}
+        if self.izysk.isChecked():
+            keys |= {"izysk_value": "Сумма изысканий", "unit_cost_izysk": "Объём изысканий"}
+        if self.gosexp.isChecked():
+            keys |= {"gosexp_value": "Сумма госэкспертизы", "unit_cost_gosexp": "Объём госэкспертизы"}
+        for key, name in keys.items():
+            text = self.edits[key].text().strip()
+            if text and _num(text) is None:
+                self.edits[key].setFocus()
+                return name
+        return None
 
     def on_convert(self):
-        if not self.input_paths:
-            messagebox.showwarning(APP_TITLE, "Сначала выберите выгрузку(и) ГС.")
+        ok = self.ready()
+        if not ok or self.busy:
             return
-        cfg = config_from_strings(self._collect(), default_config())
-        if len(self.input_paths) == 1:
-            out = filedialog.asksaveasfilename(
-                title="Сохранить результат", defaultextension=".xlsx",
-                initialfile=suggest_name(self.input_paths[0]), filetypes=[("Excel", "*.xlsx")])
-            if not out:
-                return
-            target = ("single", out)
+        bad = self.bad_number()
+        if bad:
+            self.show_result(core.RunResult([], [f"Поле «{bad}»: нужно число, например 1234,56."]))
+            return
+        if len(ok) == 1:
+            target, _ = QFileDialog.getSaveFileName(
+                self, "Сохранить комплект", core.suggest_output(ok[0]), "Excel (*.xlsx)")
+            if target and not target.lower().endswith(".xlsx"):
+                target += ".xlsx"
         else:
-            out_dir = filedialog.askdirectory(title="Папка для результатов")
-            if not out_dir:
-                return
-            target = ("batch", out_dir)
-        self._run_async(cfg, target)
+            target = QFileDialog.getExistingDirectory(
+                self, "Папка для комплектов", os.path.dirname(ok[0].path))
+        if target:
+            self.start(ok, target)
 
-    def _run_async(self, cfg, target):
-        self.btn.config(state="disabled")
-        self.status.set("Конвертирую…")
+    def start(self, files: list[core.FilePreview], target: str):
+        cfg = self.collect()
+        core.save_settings(cfg, self.settings_path)
+        self.busy = True
+        self.go.setEnabled(False)
+        self.go.setText("Собираю…")
+        self.result.hide()
 
         def work():
             try:
-                kind, dest = target
-                if kind == "single":
-                    convert(self.input_paths[0], dest, DONOR_PATH, cfg)
-                    msg, folder = f"Готово:\n{dest}", os.path.dirname(dest)
-                else:
-                    res = convert_batch(self.input_paths, dest, DONOR_PATH, cfg)
-                    ok = sum(1 for r in res if r["error"] is None)
-                    msg = f"Готово: {ok} из {len(res)} в\n{dest}"
-                    errs = [f"• {os.path.basename(r['input'])}: {r['error']}"
-                            for r in res if r["error"]]
-                    if errs:
-                        msg += "\n\nНе удалось:\n" + "\n".join(errs)
-                    folder = dest
-                self.root.after(0, lambda: self._done(True, msg, folder))
-            except Exception as ex:  # noqa: BLE001 — показать сметчице понятную ошибку
-                self.root.after(0, lambda e=ex: self._done(False, str(e), None))
+                res = core.run(files, target, DONOR_PATH, cfg)
+            except Exception as ex:  # noqa: BLE001 — окно не должно зависнуть на «Собираю…»
+                res = core.RunResult([], [core.friendly_error(ex)])
+            self.finished.emit(res)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _done(self, ok, msg, folder):
-        self.btn.config(state="normal")
-        self.status.set("")
-        if ok:
-            if messagebox.askyesno(APP_TITLE, msg + "\n\nОткрыть папку с результатом?"):
-                open_folder(folder)
-        else:
-            messagebox.showerror("Ошибка конвертации", msg)
+    def _on_finished(self, res: core.RunResult):
+        self.busy = False
+        self.go.setText("Собрать комплект")
+        self.refresh()
+        self.show_result(res)
+
+    def show_result(self, res: core.RunResult):
+        self.result_paths = res.done
+        lines = []
+        if len(res.done) == 1:
+            lines.append(f"Готово: {os.path.basename(res.done[0])}")
+        elif res.done:
+            lines.append(f"Готово комплектов: {len(res.done)}. Папка: {os.path.dirname(res.done[0])}")
+        if res.errors:
+            lines.append("Не получилось. " + "\n".join(res.errors))
+        self.result_text.setText("\n".join(lines))
+        restyle(self.result, "bad", "true" if res.errors else "false")
+        self.open_file.setVisible(len(res.done) == 1)
+        self.open_dir.setVisible(bool(res.done))
+        self.result.show()
+
+    @staticmethod
+    def _open(path: str):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def closeEvent(self, e):  # noqa: N802
+        if not self.bad_number():
+            core.save_settings(self.collect(), self.settings_path)
+        super().closeEvent(e)
 
 
-def _windows_init():
-    """Windows-инициализация ДО создания окна:
-    - DPI-awareness (иначе интерфейс мыльный — система растягивает картинку битмапом);
-    - AppUserModelID — иначе в панели задач висит стандартная иконка Python, а не наша.
-    На других ОС безопасно игнорируется."""
-    if not sys.platform.startswith("win"):
-        return
-    import ctypes
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)   # система (Win 8.1+)
-    except Exception:
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()     # запасной (Win Vista+)
-        except Exception:
-            pass
-    try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-            "neuroestimate.smeta.converter")
-    except Exception:
-        pass
-
-
-def set_window_icon(root):
-    """Иконка окна и панели задач. PyInstaller icon= красит только сам файл .exe —
-    окну иконку надо задавать в коде."""
-    ico = resource_path("app.ico")
-    try:
-        if os.path.exists(ico):
-            root.iconbitmap(default=ico)   # Windows: окно + таскбар
-            return
-    except Exception:
-        pass
-    png = resource_path("app_icon.png")    # фолбэк (macOS/Linux)
-    try:
-        if os.path.exists(png):
-            root._icon_img = tk.PhotoImage(file=png)  # держим ссылку, иначе GC съест
-            root.iconphoto(True, root._icon_img)
-    except Exception:
-        pass
+def make_app(argv: list[str]) -> QApplication:
+    app = QApplication.instance() or QApplication(argv)
+    app.setStyle("Fusion")
+    ru = QTranslator(app)  # кнопки и меню самого Qt по-русски
+    if ru.load("qtbase_ru", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
+        app.installTranslator(ru)
+    pal = QPalette()  # светлая тема всегда: бланк и окно выглядят одинаково на любом ПК
+    for role, color in ((QPalette.Window, "#f3f5f9"), (QPalette.Base, "#ffffff"),
+                        (QPalette.Text, "#1b2330"), (QPalette.WindowText, "#1b2330"),
+                        (QPalette.Button, "#ffffff"), (QPalette.ButtonText, "#1b2330"),
+                        (QPalette.Highlight, "#2459d6"), (QPalette.HighlightedText, "#ffffff"),
+                        (QPalette.PlaceholderText, "#6b7689"), (QPalette.ToolTipBase, "#ffffff"),
+                        (QPalette.ToolTipText, "#1b2330")):
+        pal.setColor(role, QColor(color))
+    app.setPalette(pal)
+    font = app.font()
+    font.setPointSizeF(10.5 if sys.platform.startswith("win") else 13)
+    app.setFont(font)
+    app.setStyleSheet(STYLE)
+    return app
 
 
 def main():
-    _windows_init()
-    root = tk.Tk()
-    # масштаб шрифтов под реальный DPI -> текст крупный и чёткий на HiDPI
-    try:
-        root.tk.call("tk", "scaling", root.winfo_fpixels("1i") / 72.0)
-    except Exception:
-        pass
-    App(root)
-    root.mainloop()
+    if sys.platform.startswith("win"):  # иначе в панели задач стандартная иконка
+        import ctypes
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("neuroestimate.smeta.converter")
+        except Exception:  # noqa: BLE001
+            pass
+    app = make_app(sys.argv)
+    win = MainWindow(core.load_settings(core.bundled_config(RES)))
+    win.resize(1120, 760)
+    win.setMinimumSize(880, 560)
+    win.show()
+    if not os.path.exists(core.settings_path()):  # первый запуск: реквизиты надо проверить
+        win.signers_btn.setChecked(True)
+    win.add_files(sys.argv[1:])  # файлы, перетащенные на значок программы
+    return app.exec()
 
 
 if __name__ == "__main__":
     try:
-        main()
-    except Exception as ex:  # без консоли трейсбек не виден — покажем окном и в лог
+        sys.exit(main())
+    except Exception as ex:  # без консоли трейсбек не виден — лог рядом с настройками и окно
+        import traceback
+        log = os.path.join(os.path.dirname(core.settings_path()), "error.log")
         try:
-            with open("summary-estimate-error.log", "w", encoding="utf-8") as f:
-                import traceback
+            os.makedirs(os.path.dirname(log), exist_ok=True)
+            with open(log, "w", encoding="utf-8") as f:
                 traceback.print_exc(file=f)
-        except Exception:
+        except OSError:
             pass
-        try:
-            from tkinter import messagebox
-            messagebox.showerror("Ошибка запуска", str(ex))
-        except Exception:
-            pass
+        QApplication.instance() or QApplication(sys.argv)
+        QMessageBox.critical(None, "Ошибка запуска", f"{ex}\n\nПодробности: {log}")
         raise

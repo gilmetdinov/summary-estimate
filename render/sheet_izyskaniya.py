@@ -7,13 +7,19 @@ from copy import copy
 from openpyxl.utils import get_column_letter
 
 from config import Config
+from smeta_parser import Smeta
 from render.donor import Donor
-from render.style import apply_page_setup, clean_quotes, merge_block, put, table_header
+from render.style import inherit_print_setup, merge_block, put, table_header
 
 
 def render_izyskaniya_placeholder(wb, d: Donor, cfg: Config,
-                                  used: set, project_code: str) -> str:
-    """Генерирует лист-заготовку изысканий (3 раздела, пустые строки, итог)."""
+                                  used: set, sm: Smeta) -> dict:
+    """Генерирует лист-заготовку изысканий (3 раздела, пустые строки, итог).
+
+    Объект, заказчик, организация и наличие НДС — как в смете проекта ``sm``.
+    Возвращает {title, subtotal_addr} для ссылки из сводной.
+    """
+    project_code = sm.project_code
     S = d.sm
     base = f"изыскания_{project_code}"[:31]
     title, i = base, 1
@@ -35,22 +41,23 @@ def render_izyskaniya_placeholder(wb, d: Donor, cfg: Config,
 
     put(ws, 1, 5, '=CONCATENATE("Приложение №3.",F1,".","3")', S["E1"], height=12.75)
     put(ws, 2, 5, "к договору", S["E2"], height=12.75)
+    put(ws, 3, 5, "от ____.____._______г.", S["E2"], height=12.75)
+    put(ws, 4, 5, "№_________________", S["E2"], height=12.75)
     for r in (2, 3, 4):
         c = ws.cell(row=r, column=5)
         a = copy(c.alignment); a.wrap_text = False; c.alignment = a
-    put(ws, 3, 5, "от ____.____._______г.", S["E2"], height=12.75)
-    put(ws, 4, 5, "№_________________", S["E2"], height=12.75)
     put(ws, 6, 1, '=CONCATENATE("СМЕТА № ",F6,".","03")', S["A6"], c2=5, height=15.0)
     ws.row_dimensions[17].hidden = True
     put(ws, 7, 1, "на изыскательские работы", S["A7"], c2=5, height=15.0)
-    put(ws, 8, 1, clean_quotes(cfg.izyskaniya.name) if cfg.izyskaniya else "",
+    name = cfg.izyskaniya.name if cfg.izyskaniya else ""
+    put(ws, 8, 1, ". ".join(x for x in (sm.object_base, name) if x),
         S["A8"], c2=5, height=25.5)
     put(ws, 9, 1, "(наименование стройки)", S["A9"], c2=5, height=15.0)
     put(ws, 11, 1, "Заказчик", S["A11"], height=15.0)
-    put(ws, 12, 2, "", S["B12"], c2=5, height=15.0)
+    put(ws, 12, 2, sm.customer, S["B12"], c2=5, height=15.0)
     put(ws, 13, 1, "(наименование организации)", S["A13"], c2=5, height=15.0)
     put(ws, 14, 1, "Проектная организация", S["A14"], height=15.0)
-    put(ws, 15, 2, cfg.org_short, S["B15"], c2=5, height=15.0)
+    put(ws, 15, 2, sm.org or cfg.org_short, S["B15"], c2=5, height=15.0)
     put(ws, 16, 1, "(наименование организации)", S["A16"], c2=5, height=15.0)
     put(ws, 18, 1, "Составлена в уровне цен на ____ квартал 20__ г.", S["A18"], height=15.0)
 
@@ -70,9 +77,10 @@ def render_izyskaniya_placeholder(wb, d: Donor, cfg: Config,
     for sec_title in sections:
         put(ws, R, 1, sec_title, S["A22"], c2=5, height=15.0)
         R += 1
-        # пустая строка-плейсхолдер (все 5 колонок с границами из A23..E23)
+        # пустая позиция и подстрока (все 5 колонок с границами, без разрыва таблицы)
         for c in range(1, 6):
             put(ws, R, c, None, S[f"{get_column_letter(c)}23"])
+            put(ws, R + 1, c, None, S[f"{get_column_letter(c)}28"])
         R += 2
 
     # R после цикла — позиция ЗА последней data-строкой (rows: секция, data, пропуск).
@@ -85,14 +93,17 @@ def render_izyskaniya_placeholder(wb, d: Donor, cfg: Config,
     sum_range = ",".join(f"E{r}" for r in range(first_data, last_data + 1, 3))
     put(ws, R, 5, f"=SUM({sum_range})", S["E51"], height=15.0)
     R += 1
-    nds_addr = f"E{R}"
-    put(ws, R, 1, None, S["A52"]); put(ws, R, 2, f"     НДС {cfg.vat_pct}%", S["B52"], c2=3, height=15.0); put(ws, R, 4, None, S["D52"]); put(ws, R, 5, f"=ROUND({subtotal_addr}*{cfg.vat_rate},5)", S["E52"], height=15.0)
-    R += 1
+    total_formula = f"={subtotal_addr}"
+    if sm.has_vat:
+        nds_addr = f"E{R}"
+        total_formula += f"+{nds_addr}"
+        put(ws, R, 1, None, S["A52"]); put(ws, R, 2, f"     НДС {cfg.vat_pct}%", S["B52"], c2=3, height=15.0); put(ws, R, 4, None, S["D52"]); put(ws, R, 5, f"=ROUND({subtotal_addr}*{cfg.vat_rate},5)", S["E52"], height=15.0)
+        R += 1
     vstotal_addr = f"E{R}"
-    put(ws, R, 1, None, S["A53"]); put(ws, R, 2, "     ВСЕГО по смете", S["B53"], c2=3, height=15.0); put(ws, R, 4, None, S["D53"]); put(ws, R, 5, f"={subtotal_addr}+{nds_addr}", S["E53"], height=15.0)
+    put(ws, R, 1, None, S["A53"]); put(ws, R, 2, "     ВСЕГО по смете", S["B53"], c2=3, height=15.0); put(ws, R, 4, None, S["D53"]); put(ws, R, 5, total_formula, S["E53"], height=15.0)
     R += 2
 
-    put(ws, R, 1, d.propis_for_smeta(vstotal_addr), S["A55"], c2=5, height=12.75)
+    put(ws, R, 1, d.propis_for_smeta(vstotal_addr, sm.has_vat), S["A55"], c2=5, height=12.75)
     R += 1
     put(ws, R, 1, "(сумма прописью)", S["A56"], c2=5, height=12.75)
     R += 2
@@ -117,5 +128,5 @@ def render_izyskaniya_placeholder(wb, d: Donor, cfg: Config,
     put(ws, R, 1, "М.П.", S["A65"], height=12.75)
 
     ws.print_area = f"A1:E{R}"
-    apply_page_setup(ws, S, fit_width=True)
-    return title
+    inherit_print_setup(ws, sm.print_setup, S)
+    return {"title": title, "subtotal_addr": subtotal_addr}

@@ -1,7 +1,7 @@
 # --- Локальные исходники/образцы данных (реальные сметы заказчиков не коммитим) ---
 # example.xlsx нужен только для перегенерации template.xlsx (make_template.py),
 # raw.xlsx — образец входа для тестов. Сам мастер-шаблон template.xlsx коммитится.
-sources/
+sources
 
 # --- Python ---
 __pycache__/
@@ -38,3 +38,8 @@ TODO.md
 # --- Мусор ОС ---
 .DS_Store
 Thumbs.db
+
+# --- Реальные реквизиты (репозиторий публичный) ---
+config.local.json
+settings.json
+private_words.txt
