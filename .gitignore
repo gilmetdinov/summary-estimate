@@ -43,3 +43,5 @@ Thumbs.db
 config.local.json
 settings.json
 private_words.txt
+config.private.json
+*.exe

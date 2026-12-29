@@ -36,6 +36,13 @@ def test_settings_roundtrip_keeps_signers_only(tmp_path):
     assert (got.org_dir_name, got.vat_rate, got.unit_cost_proj) == ("А.А. Тестов", 0.2, None)
 
 
+def test_saved_stubs_do_not_hide_built_in_signers(tmp_path):
+    path = str(tmp_path / "s.json")
+    core.save_settings(Config(gip_name="Б.Б. Правка"), path)  # остальное — заглушки
+    got = core.load_settings(Config(org_dir_name="А.А. Тестов", gip_name="В.В. Тестов"), path)
+    assert (got.org_dir_name, got.gip_name) == ("А.А. Тестов", "Б.Б. Правка")
+
+
 @pytest.mark.parametrize("text", ["{битый", "[]", "null"])
 def test_broken_settings_do_not_break_start(tmp_path, text):
     p = tmp_path / "s.json"

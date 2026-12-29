@@ -111,6 +111,9 @@ def load_settings(defaults: Config, path: str | None = None) -> Config:
     try:
         with open(path or settings_path(), encoding="utf-8") as f:
             saved = json.load(f)
+        # заглушки, сохранённые публичной сборкой, не должны перекрывать подписи, зашитые в личную
+        stub = to_dict(Config())
+        saved = {k: v for k, v in saved.items() if v != stub.get(k)}
         return from_dict({**to_dict(defaults), **saved})
     except (OSError, ValueError, TypeError, AttributeError):
         return defaults
