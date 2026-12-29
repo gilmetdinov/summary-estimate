@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import time
 
 import openpyxl
@@ -104,6 +106,20 @@ def test_self_test_mode(raw_xlsx, tmp_path):
     out = tmp_path / "kit.xlsx"
     assert app.self_test(raw_xlsx, str(out)) == 0 and out.exists()
     assert app.self_test(str(tmp_path / "нет.xlsx"), str(out)) == 1
+
+
+def test_russian_messages_do_not_break_narrow_console(tmp_path):
+    """Нерусская Windows: консоль в cp1252, а программа пишет о пропущенном листе по-русски."""
+    pytest.importorskip("PySide6")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    wb = openpyxl.load_workbook(os.path.join(root, "examples", "demo_raw.xlsx"))
+    wb.create_sheet("св.смета")
+    src, out = tmp_path / "in.xlsx", tmp_path / "out.xlsx"
+    wb.save(src)
+    r = subprocess.run([sys.executable, os.path.join(root, "app.py"), "--self-test", str(src), str(out)],
+                       env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"},
+                       capture_output=True, timeout=60)
+    assert r.returncode == 0 and out.exists(), r.stderr
 
 
 def test_text_in_number_field_is_reported(window, raw_xlsx):

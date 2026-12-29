@@ -14,7 +14,9 @@ import threading
 # В «оконном» exe sys.stdout/stderr = None, и любой print() падает. Подменяем до импортов.
 for _name in ("stdout", "stderr"):
     if getattr(sys, _name, None) is None:
-        setattr(sys, _name, open(os.devnull, "w"))
+        setattr(sys, _name, open(os.devnull, "w", encoding="utf-8"))
+    elif hasattr(getattr(sys, _name), "reconfigure"):  # русский текст на нерусской Windows
+        getattr(sys, _name).reconfigure(errors="replace")
 
 from PySide6.QtCore import QLibraryInfo, Qt, QTranslator, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPalette

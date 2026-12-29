@@ -69,7 +69,9 @@ jobs:
         run: |
           app=dist/summary-estimate.exe
           [ "$RUNNER_OS" = macOS ] && app="dist/Конвертер смет.app/Contents/MacOS/summary-estimate"
-          "$app" --self-test examples/demo_raw.xlsx selftest.xlsx
+          # лишний лист: программа пишет о нём по-русски, это не должно её ронять
+          python -c "import openpyxl; w=openpyxl.load_workbook('examples/demo_raw.xlsx'); w.create_sheet('св.смета'); w.save('демо.xlsx')"
+          PYTHONUTF8=0 "$app" --self-test демо.xlsx selftest.xlsx
           test -s selftest.xlsx
       - name: Pack .app
         if: runner.os == 'macOS'
