@@ -63,6 +63,14 @@ jobs:
         run: pyinstaller --noconfirm --clean build.spec
       - name: Privacy check (built program)
         run: python tools/privacy_check.py --build dist
+      - name: Self-test (built program)
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          app=dist/summary-estimate.exe
+          [ "$RUNNER_OS" = macOS ] && app="dist/Конвертер смет.app/Contents/MacOS/summary-estimate"
+          "$app" --self-test examples/demo_raw.xlsx selftest.xlsx
+          test -s selftest.xlsx
       - name: Pack .app
         if: runner.os == 'macOS'
         run: ditto -c -k --keepParent "dist/Конвертер смет.app" dist/summary-estimate-macos.zip

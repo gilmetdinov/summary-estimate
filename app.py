@@ -507,7 +507,19 @@ def make_app(argv: list[str]) -> QApplication:
     return app
 
 
+def self_test(source: str, target: str) -> int:
+    """Проверка готовой сборки: поднять окно, разобрать выгрузку, собрать комплект."""
+    make_app(sys.argv[:1])
+    win = MainWindow(core.bundled_config(RES))
+    win.show()
+    win.add_files([source])
+    res = core.run(win.ready(), target, DONOR_PATH, win.collect()) if win.ready() else None
+    return 0 if res and res.done and not res.errors else 1
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--self-test":
+        return self_test(sys.argv[2], sys.argv[3])
     if sys.platform.startswith("win"):  # иначе в панели задач стандартная иконка
         import ctypes
         try:

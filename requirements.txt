@@ -1,3 +1,4 @@
 # Рантайм-зависимости: чтение/запись Excel и окно программы (Qt).
 openpyxl==3.1.5
-PySide6-Essentials==6.12.1
+# 6.8 LTS: новые версии требуют icuuc.dll, которой нет в старых сборках Windows 10 и в Wine
+PySide6-Essentials==6.8.3

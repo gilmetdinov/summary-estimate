@@ -99,6 +99,13 @@ def test_window_builds_kit_with_form_values(window, raw_xlsx, tmp_path):
     assert core.load_settings(Config(), w.settings_path).org_dir_name == "А.А. Тестов"
 
 
+def test_self_test_mode(raw_xlsx, tmp_path):
+    app = pytest.importorskip("app")
+    out = tmp_path / "kit.xlsx"
+    assert app.self_test(raw_xlsx, str(out)) == 0 and out.exists()
+    assert app.self_test(str(tmp_path / "нет.xlsx"), str(out)) == 1
+
+
 def test_text_in_number_field_is_reported(window, raw_xlsx):
     w, _ = window
     w.add_files([raw_xlsx])
