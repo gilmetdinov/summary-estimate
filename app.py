@@ -503,6 +503,8 @@ def make_app(argv: list[str]) -> QApplication:
     font = app.font()
     font.setPointSizeF(10.5 if sys.platform.startswith("win") else 13)
     app.setFont(font)
+    for cls in ("QAbstractItemView", "QHeaderView"):  # Windows ставит таблицам свой мелкий шрифт
+        app.setFont(font, cls)
     app.setStyleSheet(STYLE)
     return app
 
