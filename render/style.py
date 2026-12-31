@@ -219,8 +219,11 @@ def _row_height(ws, row: int, widths: dict, merged: set) -> float:
     return height
 
 
-def keep_together(ws, first: int, last: int) -> bool:
-    """Ставит разрыв страницы перед блоком first..last, если он не влезает на неё целиком.
+def split_signatures(ws, words: int, first: int, last: int) -> bool:
+    """Переносит подписи (строки first..last) на новую страницу, если они не влезают целиком.
+
+    words — строка «сумма прописью» под таблицей: если и она на грани, уходит вместе с подписями.
+    Когда вся таблица осталась на первой странице, номера столбцов над подписями не повторяются.
 
     Вызывать после настройки печати. Высоты оцениваются, поэтому проверяются страницы чуть
     короче и чуть длиннее: лишний перенос безобиден, а разрезанная подпись — брак.
@@ -245,8 +248,6 @@ def keep_together(ws, first: int, last: int) -> bool:
     titles = [int(n) for n in re.findall(r"\d+", ws.print_title_rows or "")]
     title_h = sum(heights.get(r, 0) for r in range(titles[0], titles[-1] + 1)) if titles else 0
     breaks = {b.id for b in ws.row_breaks.brk}
-    if first - 1 in breaks:
-        return False
     block = sum(heights[r] for r in range(first, last + 1))
 
     def splits(limit: float) -> bool:
@@ -257,7 +258,13 @@ def keep_together(ws, first: int, last: int) -> bool:
             used += heights[r]
         return used + heights[first] <= limit < used + block
 
-    if not any(splits(page_h * k) for k in _TOLERANCE):
-        return False
-    ws.row_breaks.append(Break(id=first - 1))
+    if first - 1 not in breaks:
+        if not any(splits(page_h * k) for k in _TOLERANCE):
+            return False
+        above = sum(heights[r] for r in range(1, first))
+        on_edge = page_h * _TOLERANCE[0] < above and sum(heights[r] for r in range(1, words)) <= page_h
+        ws.row_breaks.append(Break(id=(words if on_edge else first) - 1))
+    table = sum(heights[r] for r in range(1, words - 1))  # перед суммой прописью пустая строка
+    if table <= page_h * _TOLERANCE[1] and not any(b < words - 1 for b in breaks):
+        ws._print_rows = None  # присвоить None в print_title_rows openpyxl не даёт
     return True

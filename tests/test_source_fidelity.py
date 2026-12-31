@@ -101,7 +101,7 @@ def test_print_setup_is_taken_from_source(tmp_path):
     assert not (ws.sheet_properties.pageSetUpPr and ws.sheet_properties.pageSetUpPr.fitToPage)
 
 
-@pytest.mark.parametrize("rows, moved", [(1, False), (22, True), (60, False)])
+@pytest.mark.parametrize("rows, moved", [(1, False), (18, True), (60, False)])
 def test_signatures_are_not_split_between_pages(tmp_path, rows, moved):
     """Не влезают подписи под таблицей — на новую страницу уходит весь блок."""
     body = BODY[:2] + [(None, None, f"ПЗ {i}%;", None, 1.0) for i in range(rows)] + BODY[2:]
@@ -114,3 +114,20 @@ def test_signatures_are_not_split_between_pages(tmp_path, rows, moved):
     ws = _run(tmp_path, body, setup)["смета 01.03"]
     first = next(r for r in range(30, ws.max_row) if ws.cell(r, 1).value == "Проектная организация:")
     assert ([b.id for b in ws.row_breaks.brk] == [first - 1]) is moved
+    # таблица осталась на первой странице — над одними подписями номера столбцов не нужны
+    assert (ws.print_title_rows is None) is moved
+
+
+def test_column_numbers_repeat_when_table_goes_on(tmp_path):
+    """Таблица на нескольких страницах: номера столбцов повторяются, даже если подписи ушли отдельно."""
+    def setup(ws):
+        ws.page_setup.paperSize = 9
+        ws.print_title_rows = "9:9"
+
+    found = False
+    for rows in range(60, 100, 4):
+        body = BODY[:2] + [(None, None, f"ПЗ {i}%;", None, 1.0) for i in range(rows)] + BODY[2:]
+        ws = _run(tmp_path, body, setup)["смета 01.03"]
+        assert ws.print_title_rows
+        found = found or bool(ws.row_breaks.brk)
+    assert found
