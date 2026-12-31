@@ -4,6 +4,7 @@ from __future__ import annotations
 import openpyxl
 import pytest
 from openpyxl.worksheet.pagebreak import Break
+from openpyxl.worksheet.properties import PageSetupProperties
 
 from config import Config
 from render import convert
@@ -98,3 +99,18 @@ def test_print_setup_is_taken_from_source(tmp_path):
     assert ws.print_options.horizontalCentered
     assert [b.id for b in ws.row_breaks.brk] == [28]  # после той же строки таблицы
     assert not (ws.sheet_properties.pageSetUpPr and ws.sheet_properties.pageSetUpPr.fitToPage)
+
+
+@pytest.mark.parametrize("rows, moved", [(1, False), (22, True), (60, False)])
+def test_signatures_are_not_split_between_pages(tmp_path, rows, moved):
+    """Не влезают подписи под таблицей — на новую страницу уходит весь блок."""
+    body = BODY[:2] + [(None, None, f"ПЗ {i}%;", None, 1.0) for i in range(rows)] + BODY[2:]
+
+    def setup(ws):
+        ws.page_setup.paperSize = 9
+        ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+        ws.page_setup.fitToHeight = 0
+
+    ws = _run(tmp_path, body, setup)["смета 01.03"]
+    first = next(r for r in range(30, ws.max_row) if ws.cell(r, 1).value == "Проектная организация:")
+    assert ([b.id for b in ws.row_breaks.brk] == [first - 1]) is moved

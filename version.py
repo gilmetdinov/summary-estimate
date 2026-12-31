@@ -7,7 +7,7 @@ GitHub Actions соберёт exe и выложит в Releases.
 """
 from __future__ import annotations
 
-__version__ = "2026.12.29"
+__version__ = "2026.12.31"
 
 
 def version_tuple() -> tuple[int, int, int, int]:

@@ -9,7 +9,7 @@ from openpyxl.utils import get_column_letter
 from smeta_parser import Smeta
 from config import Config
 from render.donor import Donor
-from render.style import appendix, clean_quotes, inherit_print_setup, merge_block, put, table_header
+from render.style import appendix, clean_quotes, inherit_print_setup, keep_together, merge_block, put, table_header
 from render.totals import render_section_totals, render_smeta_totals, section_sum
 
 
@@ -98,6 +98,7 @@ def render_smeta(wb, sm: Smeta, d: Donor, title: str, cfg: Config) -> dict:
     R += 2
 
     # --- подписи ---
+    signatures = R
     put(ws, R, 1, "Проектная организация:", S["A57"], height=12.75); R += 1
     dir_block = f"{cfg.org_dir_title1} {cfg.org_dir_title2} {cfg.org_short}"
     merge_block(ws, f"A{R}:B{R+2}", dir_block, S["A58"])
@@ -119,4 +120,5 @@ def render_smeta(wb, sm: Smeta, d: Donor, title: str, cfg: Config) -> dict:
     # печать: все настройки — из листа выгрузки, область расширена под шапку и подписи
     ws.print_area = f"A1:E{R}"
     inherit_print_setup(ws, sm.print_setup, S)
+    keep_together(ws, signatures, R)
     return {"title": title, "subtotal_addr": subtotal_addr}

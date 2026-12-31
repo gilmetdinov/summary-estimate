@@ -9,7 +9,7 @@ from openpyxl.utils import get_column_letter
 from config import Config
 from smeta_parser import Smeta
 from render.donor import Donor
-from render.style import inherit_print_setup, merge_block, put, table_header
+from render.style import inherit_print_setup, keep_together, merge_block, put, table_header
 
 
 def render_izyskaniya_placeholder(wb, d: Donor, cfg: Config,
@@ -108,6 +108,7 @@ def render_izyskaniya_placeholder(wb, d: Donor, cfg: Config,
     put(ws, R, 1, "(сумма прописью)", S["A56"], c2=5, height=12.75)
     R += 2
 
+    signatures = R
     put(ws, R, 1, "Проектная организация:", S["A57"], height=12.75); R += 1
     dir_block = f"{cfg.org_dir_title1} {cfg.org_dir_title2} {cfg.org_short}"
     merge_block(ws, f"A{R}:B{R+2}", dir_block, S["A58"])
@@ -129,4 +130,5 @@ def render_izyskaniya_placeholder(wb, d: Donor, cfg: Config,
 
     ws.print_area = f"A1:E{R}"
     inherit_print_setup(ws, sm.print_setup, S)
+    keep_together(ws, signatures, R)
     return {"title": title, "subtotal_addr": subtotal_addr}
