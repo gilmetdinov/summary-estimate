@@ -131,3 +131,22 @@ def test_column_numbers_repeat_when_table_goes_on(tmp_path):
         assert ws.print_title_rows
         found = found or bool(ws.row_breaks.brk)
     assert found
+
+
+def test_amount_in_words_stays_with_the_table(tmp_path):
+    """Сумма прописью на краю страницы: лист печатается чуть мельче, строка не уезжает к подписям."""
+    def setup(ws):
+        ws.page_setup.paperSize = 9
+        ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+        ws.page_setup.fitToHeight = 0
+
+    shrunk = 0
+    for rows in range(12, 40):
+        body = BODY[:2] + [(None, None, f"ПЗ {i}%;", None, 1.0) for i in range(rows)] + BODY[2:]
+        ws = _run(tmp_path, body, setup)["смета 01.03"]
+        assert ws.sheet_properties.pageSetUpPr.fitToPage  # столбец со стоимостью не отрезать
+        if ws.page_margins.right > 0.75:
+            shrunk += 1
+            first = next(r for r in range(30, ws.max_row) if ws.cell(r, 1).value == "Проектная организация:")
+            assert [b.id for b in ws.row_breaks.brk] == [first - 1]
+    assert shrunk

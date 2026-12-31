@@ -189,6 +189,7 @@ def inherit_print_setup(ws, src, donor_ws):
 # бумага в пунктах (ширина, высота, книжная): A3, A4, A5; прочее считаем как A4
 _PAPER = {8: (841.9, 1190.6), 9: (595.3, 841.9), 11: (419.5, 595.3)}
 _CHAR_EM, _LINE_EM = 0.47, 1.15  # средние ширина знака и высота строки, доли кегля
+_MAX_SHRINK = 0.08
 _TOLERANCE = (0.96, 0.98, 1.0, 1.02, 1.04)  # точность оценки: Excel и LibreOffice считают высоту чуть по-разному
 
 
@@ -222,7 +223,8 @@ def _row_height(ws, row: int, widths: dict, merged: set) -> float:
 def split_signatures(ws, words: int, first: int, last: int) -> bool:
     """Переносит подписи (строки first..last) на новую страницу, если они не влезают целиком.
 
-    words — строка «сумма прописью» под таблицей: если и она на грани, уходит вместе с подписями.
+    words — строка «сумма прописью» под таблицей. Она остаётся на странице с таблицей: если место
+    на грани, лист печатается чуть мельче (не больше чем на _MAX_SHRINK), иначе уходит с подписями.
     Когда вся таблица осталась на первой странице, номера столбцов над подписями не повторяются.
 
     Вызывать после настройки печати. Высоты оцениваются, поэтому проверяются страницы чуть
@@ -263,6 +265,12 @@ def split_signatures(ws, words: int, first: int, last: int) -> bool:
             return False
         above = sum(heights[r] for r in range(1, first))
         on_edge = page_h * _TOLERANCE[0] < above and sum(heights[r] for r in range(1, words)) <= page_h
+        shrink = 1 - page_h * _TOLERANCE[0] / above
+        if on_edge and fit and scale < 1 and shrink <= _MAX_SHRINK:
+            # поле справа шире — лист, вписанный по ширине, сам печатается мельче. Жёсткий
+            # масштаб нельзя: при малейшей ошибке столбец со стоимостью уедет на другой лист
+            margins.right += page_w * shrink / 72
+            on_edge = False
         ws.row_breaks.append(Break(id=(words if on_edge else first) - 1))
     table = sum(heights[r] for r in range(1, words - 1))  # перед суммой прописью пустая строка
     if table <= page_h * _TOLERANCE[1] and not any(b < words - 1 for b in breaks):
